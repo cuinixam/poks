@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.11.3 (2026-11-28)
+
+### Bug fixes
+
+- Trust system certificates without patching ssl for every program ([`3cae80e`](https://github.com/cuinixam/poks/commit/3cae80ef3015ce3a7f0efda3dc88f8ecad372e93))
+
 ## v0.11.2 (2026-10-31)
 
 ### Bug fixes
