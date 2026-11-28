@@ -3,16 +3,20 @@
 from __future__ import annotations
 
 import hashlib
+import ssl
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
+import truststore
 
 from poks.downloader import (
     DownloadError,
     HashMismatchError,
     _cache_path_for,
+    _download_session,
+    _TruststoreAdapter,
     download_file,
     get_cached_or_download,
     verify_sha256,
@@ -39,7 +43,7 @@ def _mock_requests_get(content_length: str | None = None) -> MagicMock:
 def test_download_file_success(tmp_path: Path) -> None:
     dest = tmp_path / "sub" / "archive.tar.gz"
 
-    with patch("poks.downloader.requests.get", _mock_requests_get()):
+    with patch("poks.downloader.requests.Session.get", _mock_requests_get()):
         result = download_file("https://example.com/archive.tar.gz", dest)
 
     assert result == dest
@@ -50,7 +54,7 @@ def test_download_file_network_error(tmp_path: Path) -> None:
     dest = tmp_path / "archive.tar.gz"
 
     with (
-        patch("poks.downloader.requests.get", side_effect=requests.RequestException("connection refused")),
+        patch("poks.downloader.requests.Session.get", side_effect=requests.RequestException("connection refused")),
         pytest.raises(DownloadError, match="connection refused"),
     ):
         download_file("https://example.com/archive.tar.gz", dest)
@@ -84,7 +88,7 @@ def test_cached_file_reused(tmp_path: Path) -> None:
     cached_file = _cache_path_for(url, cache_dir)
     cached_file.write_bytes(SAMPLE_CONTENT)
 
-    with patch("poks.downloader.requests.get") as mock_dl:
+    with patch("poks.downloader.requests.Session.get") as mock_dl:
         result = get_cached_or_download(url, SAMPLE_SHA256, cache_dir)
 
     assert result.path == cached_file
@@ -99,7 +103,7 @@ def test_corrupt_cache_redownloaded(tmp_path: Path) -> None:
     cached_file = _cache_path_for(url, cache_dir)
     cached_file.write_bytes(b"corrupt data")
 
-    with patch("poks.downloader.requests.get", _mock_requests_get()):
+    with patch("poks.downloader.requests.Session.get", _mock_requests_get()):
         result = get_cached_or_download(url, SAMPLE_SHA256, cache_dir)
 
     assert result.path == cached_file
@@ -111,7 +115,7 @@ def test_missing_cache_downloads(tmp_path: Path) -> None:
     url = "https://example.com/archive.tar.gz"
     cache_dir = tmp_path / "cache"
 
-    with patch("poks.downloader.requests.get", _mock_requests_get()):
+    with patch("poks.downloader.requests.Session.get", _mock_requests_get()):
         result = get_cached_or_download(url, SAMPLE_SHA256, cache_dir)
 
     assert result.path == _cache_path_for(url, cache_dir)
@@ -140,7 +144,7 @@ def test_progress_callback_invoked_with_total(tmp_path: Path) -> None:
     dest = tmp_path / "archive.tar.gz"
     calls: list[tuple[str, int, int | None]] = []
 
-    with patch("poks.downloader.requests.get", _mock_requests_get(content_length=str(len(SAMPLE_CONTENT)))):
+    with patch("poks.downloader.requests.Session.get", _mock_requests_get(content_length=str(len(SAMPLE_CONTENT)))):
         download_file(
             "https://example.com/archive.tar.gz",
             dest,
@@ -159,7 +163,7 @@ def test_progress_callback_without_content_length(tmp_path: Path) -> None:
     dest = tmp_path / "archive.tar.gz"
     calls: list[tuple[str, int, int | None]] = []
 
-    with patch("poks.downloader.requests.get", _mock_requests_get()):
+    with patch("poks.downloader.requests.Session.get", _mock_requests_get()):
         download_file(
             "https://example.com/archive.tar.gz",
             dest,
@@ -171,3 +175,11 @@ def test_progress_callback_without_content_length(tmp_path: Path) -> None:
     _last_name, last_downloaded, last_total = calls[-1]
     assert last_downloaded == len(SAMPLE_CONTENT)
     assert last_total is None
+
+
+def test_download_session_trusts_the_system_store_without_patching_ssl() -> None:
+    adapter = _download_session().get_adapter("https://example.com")
+    assert isinstance(adapter, _TruststoreAdapter)
+    assert isinstance(adapter.poolmanager.connection_pool_kw["ssl_context"], truststore.SSLContext)
+    assert isinstance(adapter.proxy_manager_for("http://proxy:8080").connection_pool_kw["ssl_context"], truststore.SSLContext)
+    assert ssl.SSLContext.__module__ == "ssl"

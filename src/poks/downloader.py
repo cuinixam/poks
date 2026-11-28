@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import hashlib
+import ssl
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 from urllib.request import url2pathname
 
 import requests
+import truststore
 from py_app_dev.core.logging import logger
+from requests.adapters import HTTPAdapter
+from urllib3 import ProxyManager
 
 from poks.progress import ProgressCallback
 
@@ -22,6 +27,18 @@ class DownloadError(Exception):
 
 class HashMismatchError(Exception):
     """Raised when a file's SHA256 hash does not match the expected value."""
+
+
+class _TruststoreAdapter(HTTPAdapter):
+    """Trust the system certificate store (intranet and proxy CAs) without patching ssl for the whole process."""
+
+    def init_poolmanager(self, *args: Any, **kwargs: Any) -> None:
+        kwargs["ssl_context"] = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        super().init_poolmanager(*args, **kwargs)
+
+    def proxy_manager_for(self, proxy: str, **proxy_kwargs: Any) -> ProxyManager:
+        proxy_kwargs["ssl_context"] = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return super().proxy_manager_for(proxy, **proxy_kwargs)
 
 
 def download_file(
@@ -62,6 +79,12 @@ def download_file(
     return dest
 
 
+def _download_session() -> requests.Session:
+    session = requests.Session()
+    session.mount("https://", _TruststoreAdapter())
+    return session
+
+
 def _download_via_http(
     url: str,
     dest: Path,
@@ -69,7 +92,7 @@ def _download_via_http(
     progress_callback: ProgressCallback | None,
 ) -> None:
     try:
-        with requests.get(url, stream=True, timeout=_DOWNLOAD_TIMEOUT) as response:
+        with _download_session() as session, session.get(url, stream=True, timeout=_DOWNLOAD_TIMEOUT) as response:
             response.raise_for_status()
             content_length = response.headers.get("Content-Length")
             total: int | None = int(content_length) if content_length else None
